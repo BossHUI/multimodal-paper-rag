@@ -1,0 +1,60 @@
+[corpus]
+manifest = "../data/manifest.json"
+questions = "../data/gold.jsonl"
+
+[index]
+backend = "milvus"
+uri = "http://127.0.0.1:19530"
+collection = "paper_passages"
+# token_env = "PAPER_RAG_MILVUS_TOKEN"
+
+[index.partitions]
+text = "body"
+summary = "visual_summary"
+image = "crop"
+
+[models.embedding]
+base_url = "http://127.0.0.1:8001/v1"
+model = "BAAI/bge-small-en-v1.5"
+dimension = 384
+# api_key_env = "PAPER_RAG_EMBEDDING_API_KEY"
+
+[models.text]
+location = "local"
+base_url = "http://127.0.0.1:8000/v1"
+model = "Qwen/Qwen2.5-7B-Instruct"
+# api_key_env = "PAPER_RAG_TEXT_API_KEY"
+
+[models.vision]
+location = "local"
+base_url = "http://127.0.0.1:8002/v1"
+model = "Qwen/Qwen3-VL-2B-Instruct"
+# api_key_env = "PAPER_RAG_VISION_API_KEY"
+
+[models.image_embedding]
+model = "Qwen/Qwen3-VL-Embedding-2B"
+dimension = 2048
+device = "cpu"
+
+[visual]
+processing_version = "layout-v1"
+prompt_version = "summary-v1"
+device = "cpu"
+scale = 1600
+
+[retrieval]
+branches = ["text", "summary", "image"]
+branch_limit = 5
+final_limit = 5
+rrf_k = 60
+summary_collection = "paper_passages"
+image_collection = "paper_visual_image"
+
+[routing]
+min_text_coverage = 0.25
+trace_log = "../data/routing-traces.jsonl"
+
+# [evaluation.judge]
+# model = "your-judge-model"
+# base_url = "http://127.0.0.1:8003/v1"
+# api_key_env = "PAPER_RAG_JUDGE_API_KEY"

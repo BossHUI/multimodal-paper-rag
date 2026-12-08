@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>论文问答</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #f5f6fa; color: #14203a; font: 16px/1.6 system-ui, sans-serif; }
+    main { max-width: 1200px; margin: auto; padding: clamp(16px, 4vw, 44px); }
+    h1 { margin: 0 0 .6em; font-size: 1.9rem; }
+    .layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); gap: 18px; align-items: start; }
+    section { background: white; padding: 18px; border: 1px solid #dbe1eb; border-radius: 12px; }
+    form { display: flex; gap: 8px; margin: 8px 0; }
+    input { flex: 1; min-width: 0; border: 1px solid #8997ad; border-radius: 6px; padding: 8px; font: inherit; }
+    button { background: #1b4089; color: white; border: 0; padding: 8px 12px; border-radius: 6px; cursor: pointer; font: inherit; }
+    button:disabled { opacity: .65; }
+    #answer button { background: #edf2ff; color: #183b84; padding: 3px 8px; margin: 4px 4px 0 0; }
+    #viewer { position: relative; width: 100%; }
+    #page { display: block; width: 100%; height: auto; }
+    #mark { position: absolute; background: #ffcc324f; outline: 2px solid #aa6300; pointer-events: none; }
+    fieldset { border: 1px solid #dbe1eb; border-radius: 6px; margin: 0 0 10px; }
+    fieldset label { display: inline-block; margin-right: 10px; }
+    select { max-width: 100%; font: inherit; }
+    details { margin-top: 16px; }
+    details ul { padding-left: 22px; list-style: none; }
+    details li { overflow-wrap: anywhere; }
+    [hidden] { display: none !important; }
+    @media (max-width: 760px) { .layout { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+<main>
+  <h1>论文问答</h1>
+  <div class="layout">
+    <section aria-label="问答">
+      <div id="mode" hidden>离线演示使用固定候选和模拟回答。</div>
+      <div id="controls" hidden>
+        <fieldset><legend>检索支路</legend><div id="branches"></div></fieldset>
+        <label for="document">论文范围</label>
+        <select id="document"><option value="">全部论文</option></select>
+      </div>
+      <label for="question">论文问题</label>
+      <form id="ask">
+        <input id="question" placeholder="How many hours of light did the plants receive?" required maxlength="2000">
+        <button id="submit">提问</button>
+      </form>
+      <p id="status" role="status"></p>
+      <p id="route-status" hidden></p>
+      <div id="answer"></div>
+      <details id="diagnostics" hidden open><summary>候选排名</summary><div id="rankings"></div></details>
+    </section>
+    <section aria-label="PDF 原页">
+      <div id="page-label" role="status">点击回答中的引用查看 PDF 原页。</div>
+      <div id="viewer" hidden><img id="page" alt="PDF 原页"><div id="mark"></div></div>
+    </section>
+  </div>
+</main>
+<script>
+  const element = (id) => document.getElementById(id);
+  const page = element('page');
+  const viewer = element('viewer');
+  const pageLabel = element('page-label');
+  let selected = null;
+  let multi = false;
+  const labels = {text: '正文', summary: '视觉摘要', image: '原图', fused: 'RRF 融合'};
+  const routes = {text_direct: '文本直达', vision_direct: '视觉直达', text_to_vision: '文本升级至视觉',
+    insufficient_evidence: '证据不足'};
+  fetch('/api/mode').then(response => response.json()).then(mode => {
+    element('mode').hidden = !mode.demo;
+    multi = mode.multimodal;
+    if (!multi) return;
+    element('controls').hidden = false;
+    for (const name of mode.branches) {
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.value = name;
+      checkbox.checked = true;
+      const label = document.createElement('label');
+      label.append(checkbox, ' ' + labels[name]);
+      element('branches').append(label);
+    }
+    for (const doc of mode.doc_ids) {
+      element('document').append(new Option(doc, doc));
+    }
+  }).catch(() => {});
+
+  function showDiagnostics(diagnostics) {
+    const rankings = element('rankings');
+    rankings.replaceChildren();
+    for (const [name, hits] of Object.entries({...diagnostics.branches, fused: diagnostics.fused})) {
+      const heading = document.createElement('strong');
+      heading.textContent = labels[name];
+      const list = document.createElement('ul');
+      if (!hits.length) {
+        const item = document.createElement('li');
+        item.textContent = name === 'fused' || diagnostics.enabled.includes(name) ? '无候选' : '已关闭';
+        list.append(item);
+      }
+      for (const hit of hits) {
+        const item = document.createElement('li');
+        item.textContent = '#' + hit.rank + ' · ' + hit.doc_id + ' / 第 ' + hit.page_number + ' 页 · ' +
+          hit.type + ' · ' + hit.evidence_id.slice(0, 10) + ' · ' + hit.score.toFixed(5);
+        item.title = hit.evidence_id;
+        list.append(item);
+      }
+      rankings.append(heading, list);
+    }
+    element('diagnostics').hidden = false;
+  }
+
+  async function showCitation(citation) {
+    selected = citation;
+    viewer.hidden = true;
+    pageLabel.textContent = '正在加载 PDF 原页…';
+    const params = new URLSearchParams({doc: citation.doc_id, page: citation.page_index});
+    const image = new Image();
+    image.src = '/api/page?' + params;
+    try {
+      await image.decode();
+      if (selected !== citation) return;
+      page.src = image.src;
+      await page.decode();
+      if (selected !== citation) return;
+      const [x0, y0, x1, y1] = citation.viewport_bbox;
+      Object.assign(element('mark').style, {
+        left: x0 * 100 + '%', top: y0 * 100 + '%',
+        width: (x1 - x0) * 100 + '%', height: (y1 - y0) * 100 + '%',
+      });
+      pageLabel.textContent = citation.doc_id + ' · 第 ' + citation.page_number + ' 页';
+      viewer.hidden = false;
+    } catch {
+      if (selected === citation) pageLabel.textContent = '无法加载 PDF 原页。';
+    }
+  }
+
+  element('ask').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    element('submit').disabled = true;
+    element('answer').replaceChildren();
+    element('diagnostics').hidden = true;
+    element('route-status').hidden = true;
+    selected = null;
+    viewer.hidden = true;
+    pageLabel.textContent = '点击回答中的引用查看 PDF 原页。';
+    element('status').textContent = '正在检索…';
+    try {
+      const payload = {question: element('question').value};
+      if (multi) {
+        payload.branches = Array.from(element('branches').querySelectorAll('input:checked'), input => input.value);
+        if (element('document').value) payload.doc_ids = [element('document').value];
+      }
+      const response = await fetch('/api/ask', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(payload),
+      });
+      const result = await response.json();
+      if (result.routing?.route) {
+        const route = element('route-status');
+        route.textContent = routes[result.routing.route];
+        route.title = result.routing.reasons.join(', ') + ' (' + result.request_id + ')';
+        route.hidden = false;
+      }
+      if (!response.ok) throw new Error(result.error);
+      if (result.diagnostics) showDiagnostics(result.diagnostics);
+      element('status').textContent = result.claims.length ? '' : '证据不足，无法确认。';
+      for (const claim of result.claims) {
+        const block = document.createElement('p');
+        block.textContent = claim.text;
+        for (const id of claim.evidence_ids) {
+          const citation = result.citations[id];
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.textContent = '查看第 ' + citation.page_number + ' 页';
+          button.addEventListener('click', () => showCitation(citation));
+          block.append(' ', button);
+        }
+        element('answer').append(block);
+      }
+    } catch (error) {
+      element('status').textContent = error.message;
+    } finally {
+      element('submit').disabled = false;
+    }
+  });
+</script>
+</body>
+</html>
