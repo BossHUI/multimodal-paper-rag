@@ -137,6 +137,7 @@ class Retrieval:
     evidence: list[Evidence]
     image_ids: set[str]
     diagnostics: dict
+    label_image_presence: bool = True
 
 
 class ParallelRetrieval:
@@ -154,21 +155,29 @@ class ParallelRetrieval:
 
     def retrieve(self, question, doc_ids=None, branches=None) -> Retrieval:
         selected = self.active if branches is None else tuple(branches)
+        candidates = self.search_branches(question, doc_ids, selected)
+        return self.fuse(candidates, selected)
+
+    def search_branches(self, question, doc_ids, branches):
+        selected = tuple(branches)
         if len(selected) != len(set(selected)) or not set(selected) <= set(self.active):
             raise ValueError("Requested branches must be unique and enabled in the configuration")
         scope = None if doc_ids is None else set(doc_ids)
-        rankings, records, scores, image_ids = {}, {}, defaultdict(float), set()
-        summary_ids = set()
-        texts = []
         with ThreadPoolExecutor(max_workers=3) as pool:
             futures = {name: pool.submit(self.sources[name], question, doc_ids, self.branch_limit)
                        for name in selected if scope != set()}
+        return {name: [(row, score) for row, score in future.result()
+                       if scope is None or row.doc_id in scope] for name, future in futures.items()}
+
+    def fuse(self, branch_candidates, selected):
+        rankings, records, scores, image_ids = {}, {}, defaultdict(float), set()
+        summary_ids = set()
+        texts = []
         for name in BRANCHES:
             candidates = {}
-            if name in futures:
-                for row, score in futures[name].result():
-                    if scope is None or row.doc_id in scope:
-                        candidates.setdefault(row.evidence_id, (row, score))
+            if name in selected:
+                for row, score in branch_candidates.get(name, []):
+                    candidates.setdefault(row.evidence_id, (row, score))
             rankings[name] = []
             for rank, (key, (row, score)) in enumerate(candidates.items(), 1):
                 records.setdefault(key, row)
@@ -180,7 +189,10 @@ class ParallelRetrieval:
                     summary_ids.add(key)
                 elif name == "text":
                     texts.append(row)
-        ranked = sorted(scores, key=lambda key: (-scores[key], key))[:self.final_limit]
+        full_ranking = sorted(scores, key=lambda key: (-scores[key], key))
+        pages = list(dict.fromkeys((records[k].doc_id, records[k].pdf_sha256, records[k].page_index)
+                                   for k in full_ranking))
+        ranked = full_ranking[:self.final_limit]
         fused = [records[key] if key in summary_ids else replace(records[key], summary=None) for key in ranked]
         # Add up to two same-page body passages per selected image as associated context.
         # They come from the filtered text branch, so turning that branch off removes them.
@@ -194,7 +206,7 @@ class ParallelRetrieval:
         return Retrieval(fused + list(context.values()), image_ids.intersection(ranked), {
             "enabled": list(selected), "branches": rankings, "rrf_k": self.k,
             "fused": [self.diagnostic(records[key], rank, scores[key]) for rank, key in enumerate(ranked, 1)],
-            "context_ids": list(context),
+            "context_ids": list(context), "ranked_pages": pages,
         })
 
     @staticmethod
@@ -213,8 +225,9 @@ def multimodal_prompt(directory, question, retrieval: Retrieval) -> dict:
     for row in retrieval.evidence:
         context = {"evidence_id": row.evidence_id, "type": row.type, "page_number": row.page_number,
                    "caption": row.caption, "text": row.text if row.type == EvidenceType.TEXT else None,
-                   "summary": row.summary,
-                   "image_follows": row.evidence_id in retrieval.image_ids}
+                   "summary": row.summary}
+        if retrieval.label_image_presence:
+            context["image_follows"] = row.evidence_id in retrieval.image_ids
         content.append({"type": "text", "text": json.dumps(context, ensure_ascii=False)})
         if row.evidence_id in retrieval.image_ids:
             image = asset_path(directory, row).read_bytes()

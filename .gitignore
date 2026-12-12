@@ -1,4 +1,4 @@
-# GitHub release: keep the core package, one public config and the benchmark entry.
+# Public repository contents: explicit allowlist for this local workspace.
 /*
 !/.gitignore
 !/README.md
@@ -18,25 +18,23 @@
 !/src/paper_rag/contracts.py
 !/src/paper_rag/eval_metrics.py
 !/src/paper_rag/evaluation.py
+!/src/paper_rag/paired_eval.py
 !/src/paper_rag/milvus_index.py
 !/src/paper_rag/multimodal.py
+!/src/paper_rag/routing_eval.py
 !/src/paper_rag/routing.py
 !/src/paper_rag/text_rag.py
 !/src/paper_rag/visual.py
 !/src/paper_rag/web.py
 !/src/paper_rag/viewer.html
 
-# Local fixtures, tests, environments and credentials remain local.
-/src/paper_rag/eval_fixture.py
-tests/
-test_*.py
-*_test.py
-__pycache__/
-*.py[cod]
-*.egg-info/
+# Keep these exclusions when adding new source directories to the allowlist.
+# Private configuration, tokens and certificates
+/configs/local.toml
+*.local.*
 .env
 .env.*
-*.local.*
+.envrc
 *.key
 *.pem
 *.pfx
@@ -44,3 +42,99 @@ __pycache__/
 *.crt
 *.secret
 *credentials*
+secrets/
+.netrc
+.pypirc
+
+# Local development, examples and verification
+/local-artifacts/
+/local-work/
+/.stage*/
+/samples/
+/src/paper_rag/eval_fixture.py
+/src/paper_rag/local_demo.py
+tests/
+fixtures/
+test_*.py
+*_test.py
+conftest.py
+.pytest_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+.tox/
+.nox/
+.hypothesis/
+
+# PDFs, extracted blocks, rendered pages and retrieval assets
+/data/
+/papers/
+/visual-evidence/
+*.pdf
+*.jsonl
+*.ndjson
+*.parquet
+*.arrow
+*.npy
+*.npz
+*.faiss
+*.index
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+/milvus/
+/volumes/
+
+# Local inference, checkpoints and model caches
+/models/
+/weights/
+/checkpoints/
+.huggingface/
+.paddleocr/
+.paddlex/
+.vllm/
+*.safetensors
+*.gguf
+*.onnx
+*.pt
+*.pth
+*.ckpt
+*.pdparams
+*.pdmodel
+
+# Python environments, build output and tool caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*.pyd
+*.egg-info/
+*.egg
+*.whl
+build/
+dist/
+.cache/
+.mypy_cache/
+.ruff_cache/
+.pyright/
+.ipynb_checkpoints/
+
+# Runtime logs, temporary files, editors and OS metadata
+logs/
+*.log
+*.log.*
+*.pid
+*.tmp
+*.bak
+*.swp
+*~
+.idea/
+.vscode/
+.vs/
+.DS_Store
+Thumbs.db
+Desktop.ini

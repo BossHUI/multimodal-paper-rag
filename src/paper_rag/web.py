@@ -178,7 +178,8 @@ def run_text_command(args):
             settings = config.get("routing", {})
             models = config["models"]
             router = EvidenceRouter(settings.get("text", models["text"]), settings.get("vision", models["vision"]),
-                                    args.visual_dir, papers, min_text_coverage=settings.get("min_text_coverage", .25))
+                                    args.visual_dir, papers, min_text_coverage=settings.get("min_text_coverage", .25),
+                                    policy=settings.get("policy", "legacy"))
             trace_log = TraceLog(args.config.parent / settings.get("trace_log", "../routing-traces.jsonl"))
     elif demo:
         index = DemoTextIndex(args.demo_index)

@@ -59,7 +59,10 @@ def retrieval_row(case, variant, result, latency, ks, threshold):
     regions = {row.evidence_id: visible_region(row) for row in result.evidence}
     ranked = [regions[row["evidence_id"]] for row in result.diagnostics["fused"]]
     scores = {}
+    pages = result.diagnostics["ranked_pages"]
+    relevant = {(case["doc_id"], case["pdf_sha256"], r["page_index"]) for r in case["regions"]}
     for k in ks:
+        scores[f"page_hit@{k}"] = any(tuple(page) in relevant for page in pages[:k]) if relevant else None
         recall = region_coverage(ranked[:k], case, threshold)
         scores[f"recall@{k}"] = recall
         scores[f"all_required@{k}"] = recall == 1 if case["type"] == "multi_region" else None
@@ -73,7 +76,7 @@ def generation_row(case, experiment, variant, retrieval, retrieval_ms, router, t
     trace.stages["retrieval_reused"] = retrieval_ms
     error_type = None
     try:
-        if variant == "dynamic":
+        if variant in ("dynamic", "legacy", "caption_v1"):
             result = router.answer(case["question"], retrieval, key, trace)
         else:
             trace.path = "all_vision"
@@ -317,7 +320,8 @@ def run(args):
             layout = PaddleLayout(config["visual"].get("device", "cpu"))
             prepare = partial(VisualImport, settings=config["visual"], model=config["models"]["vision"],
                               layout=layout, summarize=summarize_visual)
-        router = EvidenceRouter(text, vision, visual_directory, papers, config.get("routing", {}).get("min_text_coverage", .25))
+        router = EvidenceRouter(text, vision, visual_directory, papers, config.get("routing", {}).get("min_text_coverage", .25),
+                                policy=config.get("routing", {}).get("policy", "legacy"))
         write_json(args.output / "run.json", metadata(args, config, gold, papers, models, visual_directory))
         rows = []
         for case in cases:
@@ -368,6 +372,13 @@ def main():
     parser.set_defaults(demo=False)
     if find_spec(f"{__package__}.eval_fixture") is not None:
         parser.add_argument("--demo", action="store_true")
+    parser.add_argument("--paired", action="store_true", help="Run controlled retrieval and crop reading experiments")
+    parser.add_argument("--page-case", help="ID of a manually identified clipped crop failure for full-page replay")
+    parser.add_argument("--page-evidence", help="Retrieved evidence ID of the clipped figure or table")
+    parser.add_argument("--page-reason", help="Describe the clipped label, caption or footnote")
+    parser.set_defaults(paired_mock=False)
+    if find_spec(f"{__package__}.eval_fixture") is not None:
+        parser.add_argument("--paired-mock", action="store_true", help="Exercise paired report format with fixed synthetic inputs")
     parser.add_argument("--ragas", action="store_true")
     parser.add_argument("--reviews", type=Path)
     parser.add_argument("--review-run", type=Path, help="Merge reviews into a frozen run without re-running models")
@@ -382,6 +393,15 @@ def main():
     if not 0 < args.iou <= 1 or min(*args.top_k, args.repeat, args.concurrency, args.timeout) <= 0 or args.warmup < 0:
         parser.error("use positive K, IoU in (0, 1], positive repeat/concurrency/timeout and nonnegative warmup")
     try:
+        if args.paired_mock and not args.paired:
+            parser.error("--paired-mock requires --paired")
+        if args.paired:
+            from .paired_eval import merge_reviews, run_paired
+            if args.review_run and not args.reviews:
+                parser.error("provide --reviews to merge paired claim reviews")
+            if args.demo or args.ragas:
+                parser.error("--paired uses --paired-mock for interface tests and direct evidence review for scoring")
+            return merge_reviews(args) if args.review_run else run_paired(args)
         if args.review_run:
             if args.reviews is None:
                 parser.error("--review-run requires --reviews")

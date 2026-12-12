@@ -51,6 +51,7 @@ summary_collection = "paper_passages"
 image_collection = "paper_visual_image"
 
 [routing]
+policy = "caption_v1"
 min_text_coverage = 0.25
 trace_log = "../data/routing-traces.jsonl"
 

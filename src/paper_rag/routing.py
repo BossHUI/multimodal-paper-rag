@@ -12,6 +12,8 @@ from threading import Lock
 from time import perf_counter
 from urllib.request import Request, urlopen
 
+from hashlib import sha256
+
 from .contracts import EvidenceType
 from .multimodal import Retrieval, multimodal_prompt
 from .text_rag import InvalidCitation, resolve_claims, text_prompt
@@ -115,6 +117,7 @@ def stream_chat(config: dict, payload: dict, request_id: str, attempt: dict, req
     started = perf_counter()
     parts = []
     completed = False
+    attempt["request_issued"] = True
     with urlopen(request, timeout=config.get("timeout_seconds", 90)) as response:
         if response.headers.get_content_type() != "text/event-stream":
             raise ValueError("Expected a vLLM-compatible event stream")
@@ -153,8 +156,65 @@ def stream_chat(config: dict, payload: dict, request_id: str, attempt: dict, req
     return json.loads(output)
 
 
+# A caption may answer a question about the figure without supplying its pixels.
+CAPTION_REFERENCE = re.compile(r"\b(fig(?:ure)?|table)\.?\s*(\d+)\b", re.I)
+NUMBER_REQUEST = re.compile(r"\b(how many|how much|number of|unit|duration|percentage|percent)\b", re.I)
+QUANTITY = re.compile(r"\b(?:\d+(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten|hundred)\b", re.I)
+UNITS = re.compile(r"\b(seconds?|minutes?|hours?|ms|kg|cm|mm|percent(?:age)?)\b|%", re.I)
+CAPTION_STOP = {"figure","fig","table","caption","according","how","many","much","number","unit"}
+
+
+def caption_units(text):
+    units = {"%" if m.group().lower().startswith("percent") else m.group().lower()
+             for m in UNITS.finditer(text)}
+    return {u[:-1] if u in {"seconds", "minutes", "hours"} else u for u in units}
+
+
+def caption_support(question, passages, threshold):
+    """Require the cited figure/table number and local support in its caption."""
+    numeric = bool(NUMBER_REQUEST.search(question) or UNITS.search(question))
+    reference = CAPTION_REFERENCE.search(question)
+    signals = {"quantity_requested": numeric, "supporting_caption": None}
+    if not reference or not re.search(r"\bcaption\b", question, re.I):
+        return signals
+    kind = "table" if reference[1].lower() == "table" else "fig"
+    anchor = re.compile(r"^\s*" + (r"fig(?:ure)?" if kind == "fig" else kind) +
+                        r"\.?\s*" + reference[2] + r"\b[.:]?\s*", re.I)
+    focus = {word.rstrip("s") for word in terms(question) - CAPTION_STOP if not word.isdigit()}
+    requested_units = caption_units(question)
+    for passage in passages:
+        match = anchor.match(passage.text)
+        if not match:
+            continue
+        body = passage.text[match.end():]
+        words = {word.rstrip("s") for word in terms(body)}
+        if not focus or len(focus & words) / len(focus) < threshold:
+            continue
+        if numeric:
+            supported = False
+            for sentence in re.split(r"(?<=[.!?])\s+", body):
+                units = caption_units(sentence)
+                if not requested_units <= units or ({"unit", "units"} & terms(question) and not units):
+                    continue
+                for quantity in QUANTITY.finditer(sentence):
+                    around = sentence[max(0,quantity.start()-40):quantity.end()+40]
+                    if focus & {w.rstrip("s") for w in terms(around)}:
+                        supported = True
+                        break
+                if supported:
+                    break
+            if not supported:
+                continue
+        signals["supporting_caption"] = passage.evidence_id
+        break
+    return signals
+
+
 class EvidenceRouter:
-    def __init__(self, text_model, vision_model, directory, papers, min_text_coverage=.25):
+    def __init__(self, text_model, vision_model, directory, papers, min_text_coverage=.25, policy="legacy"):
+        if policy not in {"legacy","caption_v1"}:
+            raise ValueError("Unknown routing policy")
+        self.policy = policy
         if not 0 < min_text_coverage <= 1:
             raise ValueError("min_text_coverage must be in (0, 1]")
         self.models = {"text": text_model, "vision": vision_model}
@@ -178,7 +238,15 @@ class EvidenceRouter:
                              "best_text_term_coverage": round(coverage, 4), "min_text_coverage": self.threshold,
                              "visual_context_matches": relevant_image, "same_page_text_matches": same_page}
             vision = replace(retrieval, image_ids={image.evidence_id for image in images})
-            if visual_intent and images:
+            support = None
+            if self.policy == "caption_v1":
+                signals = caption_support(question, text, self.threshold)
+                trace.signals.update(signals)
+                support = signals["supporting_caption"]
+            if support:
+                trace.path = "text_direct"
+                trace.reasons.append("requested_caption_has_matching_evidence")
+            elif visual_intent and images:
                 trace.path = "vision_direct"
                 trace.reasons.append("visual_intent_and_image_evidence")
             elif not visual_intent and coverage >= self.threshold:
@@ -225,6 +293,11 @@ class EvidenceRouter:
                 "temperature": payload["temperature"],
                 "server_ttft_ms": None,
             })
+            if vision is not None and not vision.label_image_presence:
+                text_parts = [p["text"] for p in parts if p["type"] == "text"]
+                attempt["text_input_sha256"] = sha256(json.dumps(text_parts).encode()).hexdigest()
+                attempt["image_url_sha256"] = [sha256(p["image_url"]["url"].encode()).hexdigest()
+                                              for p in parts if p["type"] == "image_url"]
         with trace.stage(f"{model_kind}_generation"):
             start = perf_counter()
             try:
